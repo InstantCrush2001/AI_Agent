@@ -1,28 +1,18 @@
 from fastapi import FastAPI, Response, Request
 from pydantic import BaseModel
 from anthropic import Anthropic
-from dotenv import load_dotenv
+from config import MEXICO_TZ, DEBUG, MAX_MENSAJES, VENTANA_MINUTOS, ADMIN_NUMERO, NUMERO_ADMIN_CORTO, PRECIO_VISITA, MP_ACCESS_TOKEN, META_ACCESS_TOKEN, META_PHONE_NUMBER_ID, META_VERIFY_TOKEN, DIAS, MESES
 from database import SessionLocal, Historial, Visitas, Cotizacion, CitaServicio, HorarioBloqueado, RateLimiter, SesionCita, crear_tablas
 import mercadopago
-import os
 from pagos import crear_link_pago
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 import json
 import httpx
 
-load_dotenv()
 app = FastAPI()
 crear_tablas()  # crea las tablas al arrancar el servidor
 cliente = Anthropic()
-MEXICO_TZ = ZoneInfo("America/Mexico_City")
-DEBUG = os.environ.get("DEBUG", "false").lower() == "true"
-MAX_MENSAJES = 30       # máximo de mensajes
-VENTANA_MINUTOS = 60    # en una hora
-numero_admin = os.environ.get("ADMIN_NUMERO", "").replace("whatsapp:+521", "")
 
-dias = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
-meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 
 def construir_system_prompt(datos_capturados: str = ""):
     db = SessionLocal()
@@ -34,9 +24,9 @@ def construir_system_prompt(datos_capturados: str = ""):
     
     if horario_visita:
         if fecha_visita == mañana:
-            fecha_str = f"mañana {dias[fecha_visita.weekday()]} {fecha_visita.day} de {meses[fecha_visita.month - 1]}"
+            fecha_str = f"mañana {DIAS[fecha_visita.weekday()]} {fecha_visita.day} de {MESES[fecha_visita.month - 1]}"
         else:
-            fecha_str = f"el {dias[fecha_visita.weekday()]} {fecha_visita.day} de {meses[fecha_visita.month - 1]}"
+            fecha_str = f"el {DIAS[fecha_visita.weekday()]} {fecha_visita.day} de {MESES[fecha_visita.month - 1]}"
         disponibilidad_visita = f"El próximo horario disponible para una visita de diagnóstico es {fecha_str} a las {horario_visita}."
     else:
         disponibilidad_visita = "No hay horarios disponibles para visitas en los próximos 15 días."
@@ -45,7 +35,7 @@ def construir_system_prompt(datos_capturados: str = ""):
 
     return f"""Eres el asistente virtual de OSORIO MANTENIMIENTO, un gestor de citas para realizar trabajos de mantenimiento.
 
-TU ESTAS DE MOMENTO FUERA DE SERVICIO, NO AGENDES NINGUNA CITA NI SERVICIO. SOLO ENVÍA EL NUMERO DEL ADMIN: {numero_admin}
+TU ESTAS DE MOMENTO FUERA DE SERVICIO, NO AGENDES NINGUNA CITA NI SERVICIO. SOLO ENVÍA EL NUMERO DEL ADMIN: {NUMERO_ADMIN_CORTO}
 NO HAGAS NADA MÁS
 Tipo de servicios brindados principalmente: Plomería, Instalaciones eléctricas, Pintura, Carpintería, Herrería, Jardinería, Automatización
 
@@ -262,7 +252,7 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
                 texto_respuesta = f"Su cita ha sido agendada para el {fecha_disponible} a las {primer_horario}. Para confirmarla realice el pago de ${cotizacion.precio} MXN: {link}\n\nLe recomendamos realizar el pago lo antes posible ya que este link expira en 24 horas."
 
             else: # Si no se encuentran horarios se envía mensaje de error.
-                texto_respuesta = f"Lo sentimos, no hay horarios disponibles. Si tiene alguna duda contáctenos al {numero_admin}"
+                texto_respuesta = f"Lo sentimos, no hay horarios disponibles. Si tiene alguna duda contáctenos al {NUMERO_ADMIN_CORTO}"
 
             db.add(Historial(numero=numero, role="user", contenido=Body, fecha = ahora_mexico))
             db.add(Historial(numero=numero, role="assistant", contenido=texto_respuesta, fecha = ahora_mexico))
@@ -278,7 +268,7 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
             if servicio:
                 fecha_serv = servicio.fecha_servicio 
                 hora_serv = servicio.hora_servicio
-                fecha_str = f"{dias[fecha_serv.weekday()]} {fecha_serv.day} de {meses[fecha_serv.month - 1]}"
+                fecha_str = f"{DIAS[fecha_serv.weekday()]} {fecha_serv.day} de {MESES[fecha_serv.month - 1]}"
 
                 if servicio.estado == "pagado":
                     texto_respuesta = f"Su cita ha sido reagendada para el {fecha_serv} a las {hora_serv}. Hasta pronto!"
@@ -306,7 +296,7 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
             if primer_horario:
                 cotizacion.hora_propuesta = primer_horario
                 cotizacion.fecha_propuesta = fecha_disponible
-                fecha_str = f"{dias[fecha_disponible.weekday()]} {fecha_disponible.day} de {meses[fecha_disponible.month - 1]}"
+                fecha_str = f"{DIAS[fecha_disponible.weekday()]} {fecha_disponible.day} de {MESES[fecha_disponible.month - 1]}"
                 texto_respuesta = f"Con gusto {cotizacion.nombre_cliente}. El siguiente horario disponible es el {fecha_str} a las {primer_horario}.\n\nPara confirmar responda CONFIRMO.\n\nPara sugerirle otro horario responda REAGENDAR"
                 
             
@@ -327,12 +317,12 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
                 if primer_horario:
                     servicio.fecha_servicio = fecha_disponible
                     servicio.hora_servicio = datetime.strptime(primer_horario, "%H:%M").time()
-                    fecha_str = f"{dias[fecha_disponible.weekday()]} {fecha_disponible.day} de {meses[fecha_disponible.month - 1]}"
+                    fecha_str = f"{DIAS[fecha_disponible.weekday()]} {fecha_disponible.day} de {MESES[fecha_disponible.month - 1]}"
                     texto_respuesta = f"Con gusto {servicio.nombre_cliente}. El siguiente horario disponible para su servicio es el {fecha_str} a las {primer_horario}. Para confirmar responda CONFIRMO. Para sugerirle otro horario responda REAGENDAR."
                     
                     if servicio.estado == "pagado" and servicio.fecha_servicio == ahora_mexico.date():
                         mensaje_admin = f"AVISO: {servicio.nombre_cliente} reagendó su servicio pagado para el {fecha_disponible.strftime('%d/%m/%Y')} a las {primer_horario}."
-                        await enviar_whatsapp(os.environ.get("ADMIN_NUMERO"), mensaje_admin)
+                        await enviar_whatsapp(ADMIN_NUMERO, mensaje_admin)
                 else:
                     texto_respuesta = "Lo sentimos, no tenemos más horarios disponibles en los próximos 15 días. Le contactaremos para agendar."
             else:
@@ -354,14 +344,14 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
                     
                         if visita.estado == "pagado" and visita.fecha_visita == ahora_mexico.date():
                             mensaje_admin = f"URGENTE: {visita.nombre_cliente} reagendó su visita de HOY para el {fecha_disponible.strftime('%d/%m/%Y')} a las {primer_horario}."
-                            await enviar_whatsapp(os.environ.get("ADMIN_NUMERO"), mensaje_admin)
+                            await enviar_whatsapp(ADMIN_NUMERO, mensaje_admin)
                             print("pasó await WA")
                         else:
                             print("ignoro WA")
                     else:
                         texto_respuesta = "Lo sentimos, no tenemos más horarios disponibles en los próximos 15 días. Le contactaremos para agendar."
                 else:
-                    texto_respuesta = f"No encontramos cotización ni visita activa. Si tiene alguna pregunta contáctenos al {numero_admin}."
+                    texto_respuesta = f"No encontramos cotización ni visita activa. Si tiene alguna pregunta contáctenos al {NUMERO_ADMIN_CORTO}."
 
         db.add(Historial(numero=numero, role="user", contenido=Body, fecha = ahora_mexico))
         db.add(Historial(numero=numero, role="assistant", contenido=texto_respuesta, fecha = ahora_mexico))
@@ -370,7 +360,7 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
             
     # MOSTRAR AGENDA DEL DÍA PARA ADMIN
     if Body.strip().upper() == "AGENDA":
-        if numero != os.environ.get("ADMIN_NUMERO"):
+        if numero != ADMIN_NUMERO:
             print(f"ignoró a: {numero}")
             return None  # ignora si no es el admin, cae al Bloque 2
         
@@ -436,7 +426,7 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
     ).first()
     if visita_pendiente:
         datos_capturados += f"\n\nATENCIÓN: Este cliente ya tiene una visita programada para el {visita_pendiente.fecha_visita} a las {visita_pendiente.hora_visita}. No ofrezcas ni agendes otra visita."
-        datos_capturados += f"\n\nRESPONDER: Su última visita programada aun no sucede. Puede aprovechar ese día para consultar con los técnicos y anexar los servicios que requiera a su cotización.\n\nSi tiene alguna pregunta contáctenos al {numero_admin}."
+        datos_capturados += f"\n\nRESPONDER: Su última visita programada aun no sucede. Puede aprovechar ese día para consultar con los técnicos y anexar los servicios que requiera a su cotización.\n\nSi tiene alguna pregunta contáctenos al {NUMERO_ADMIN_CORTO}."
     respuesta = cliente.messages.create( # Llama a Claude
         model="claude-sonnet-4-6",
         max_tokens=1024,
@@ -506,7 +496,7 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
             db.delete(sesion)
             db.commit()
             
-            precio_visita = 11.0 if DEBUG else float(os.environ.get("PRECIO_VISITA"))
+            precio_visita = 11.0 if DEBUG else float(PRECIO_VISITA)
             link = crear_link_pago("Visita de mantenimiento", precio_visita, f"v_{cita.id}", fecha_cita = cita.fecha_visita, hora_cita= cita.hora_visita)
             texto_respuesta = f"Cita registrada {sesion.nombre}. El costo de la visita es $475 MXN. Aquí está tu link de pago para confirmar la cita: {link}\n\nLe recomendamos realizar el pago lo antes posible ya que este link expira dos horas antes de su visita."
         
@@ -539,7 +529,7 @@ async def webhook_mercadopago(request: Request):
         
         # Consultamos el pago para obtener los detalles
         payment_id = data["data"]["id"]  
-        sdk = mercadopago.SDK(os.environ.get("MP_ACCESS_TOKEN"))
+        sdk = mercadopago.SDK(MP_ACCESS_TOKEN)
         payment = sdk.payment().get(payment_id)
         payment_info = payment["response"]
             
@@ -606,7 +596,7 @@ async def verificar_meta(request: Request):
     token = request.query_params.get("hub.verify_token")
     challenge = request.query_params.get("hub.challenge")
     
-    if mode == "subscribe" and token == os.environ.get("META_VERIFY_TOKEN"):
+    if mode == "subscribe" and token == META_VERIFY_TOKEN:
         return Response(content=challenge, media_type="text/plain")
     
     return Response(status_code=403)
@@ -641,7 +631,7 @@ async def whatsapp_meta(request: Request):
         async with httpx.AsyncClient() as client: #Llamar a API de META
             await client.post(
                 f"https://graph.facebook.com/v18.0/{phone_number_id}/messages",
-                headers={"Authorization": f"Bearer {os.environ.get('META_ACCESS_TOKEN')}"},
+                headers={"Authorization": f"Bearer {META_ACCESS_TOKEN}"},
                 json={
                     "messaging_product": "whatsapp",
                     "to": mensaje["from"],
@@ -658,8 +648,8 @@ async def enviar_whatsapp_meta(numero: str, mensaje: str):
     numero_limpio = numero.replace("whatsapp:+", "")
     async with httpx.AsyncClient() as client:
         await client.post(
-            f"https://graph.facebook.com/v18.0/{os.environ.get('META_PHONE_NUMBER_ID')}/messages",
-            headers={"Authorization": f"Bearer {os.environ.get('META_ACCESS_TOKEN')}"},
+            f"https://graph.facebook.com/v18.0/{META_PHONE_NUMBER_ID}/messages",
+            headers={"Authorization": f"Bearer {META_ACCESS_TOKEN}"},
             json={
                 "messaging_product": "whatsapp",
                 "to": numero_limpio,
@@ -668,5 +658,4 @@ async def enviar_whatsapp_meta(numero: str, mensaje: str):
             }
         )
 async def enviar_whatsapp(numero: str, mensaje: str):
-    if os.environ.get("CANAL_WA") == "meta":
-        await enviar_whatsapp_meta(numero, mensaje)
+    await enviar_whatsapp_meta(numero, mensaje)
