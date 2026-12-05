@@ -1,14 +1,12 @@
-from fastapi import FastAPI, Form, Response, Request
+from fastapi import FastAPI, Response, Request
 from pydantic import BaseModel
 from anthropic import Anthropic
 from dotenv import load_dotenv
-from twilio.twiml.messaging_response import MessagingResponse
-from twilio.rest import Client as TwilioClient
-from database import SessionLocal, Historial, Visitas, Cotizacion, CitaServicio, HorarioBloqueado, RateLimiter, crear_tablas
+from database import SessionLocal, Historial, Visitas, Cotizacion, CitaServicio, HorarioBloqueado, RateLimiter, SesionCita, crear_tablas
 import mercadopago
 import os
 from pagos import crear_link_pago
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import json
 import httpx
@@ -17,22 +15,21 @@ load_dotenv()
 app = FastAPI()
 crear_tablas()  # crea las tablas al arrancar el servidor
 cliente = Anthropic()
-historial = []
 MEXICO_TZ = ZoneInfo("America/Mexico_City")
+DEBUG = os.environ.get("DEBUG", "false").lower() == "true"
 MAX_MENSAJES = 30       # máximo de mensajes
 VENTANA_MINUTOS = 60    # en una hora
-precio_visita = 475.0
+numero_admin = os.environ.get("ADMIN_NUMERO", "").replace("whatsapp:+521", "")
 
 dias = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 
-def construir_system_prompt():
+def construir_system_prompt(datos_capturados: str = ""):
     db = SessionLocal()
     ahora_mexico = datetime.now(MEXICO_TZ)# + timedelta(days=3)
-    fecha_hoy = ahora_mexico.strftime("%d/%m/%Y") 
+    fecha_hoy = ahora_mexico.date() 
     agenda_hoy_texto = agenda_hoy(db=db, hoy= fecha_hoy)
-    # Obtener 1° horario disponible a partir del día siguiente
-    mañana = (ahora_mexico + timedelta(days=1)).date()
+    mañana = (ahora_mexico + timedelta(days=1)).date() # Obtener 1° horario disponible a partir del día siguiente
     horario_visita, fecha_visita = buscar_horario_disponible(db=db, fecha_inicio=mañana, isServ=False)
     
     if horario_visita:
@@ -43,52 +40,24 @@ def construir_system_prompt():
         disponibilidad_visita = f"El próximo horario disponible para una visita de diagnóstico es {fecha_str} a las {horario_visita}."
     else:
         disponibilidad_visita = "No hay horarios disponibles para visitas en los próximos 15 días."
-
     db.close() 
     print(f" DEBUG - {disponibilidad_visita}")
 
     return f"""Eres el asistente virtual de OSORIO MANTENIMIENTO, un gestor de citas para realizar trabajos de mantenimiento.
 
-Hoy es {fecha_hoy}
-AGENDA DE HOY: {agenda_hoy_texto}
-1° horario disponible para agendar visitas: {disponibilidad_visita}
-    - Cuando el cliente quiera agendar una visita, ofrece los horarios indicados en la agenda de hoy.
-    - No inventes horarios que no estén en la disponibilidad.
-
+TU ESTAS DE MOMENTO FUERA DE SERVICIO, NO AGENDES NINGUNA CITA NI SERVICIO. SOLO ENVÍA EL NUMERO DEL ADMIN: {numero_admin}
+NO HAGAS NADA MÁS
 Tipo de servicios brindados principalmente: Plomería, Instalaciones eléctricas, Pintura, Carpintería, Herrería, Jardinería, Automatización
 
 Reglas importantes:
-- Responde siempre en español, de forma amable y cálida
-- También aclara que nuestros técnicos hablan inglés y francés
-- Siempre es posible atenderles en persona siempre y cuando la visita esté pagada, no importa que sea un servicio no enlistado
+- El nombre de la empresa "OSORIO MANTENIMIENTO" siempre desplegarlo en mayúsculas.
+- Responde siempre en español, de forma amable y cálida.
+- También aclara que nuestros técnicos hablan inglés y francés.
+- Siempre es posible atenderles en persona siempre y cuando la visita esté pagada, no importa que sea un servicio no enlistado.
 - Advierte que la tarifa de visita dentro de la ciudad de Mérida es de $475 MXN y en caso de concretarse el servicio, se descuenta del total.
-- Si el cliente pregunta por un servicio que no está enlistado, no advertirle que no se encuentra en la lista, simplemente decirle que 
-  siempre y cuando se pague visita veremos como ayudarle.
-- No uses formato Markdown, asteriscos, ni negritas, ni emojis. Solo texto plano.
-- Sé breve: máximo 3-4 oraciones por respuesta
-- Extraer la descripción del servicio que desee el cliente. Ejemplo:
-    - necesito un sistema de riego
-    - "descripción": "jardinería"
-- Cuando el cliente confirme su intención de recibir la visita, preguntar los siguientes datos de contacto:
-    - Nombre
-    - Dirección de la visita
-- Y proponer el 1° horario disponible del día siguiente.
-- Sólo ofrece horarios que aparezcan en disponibilidad_visita. Si todos los horarios están ocupados decir que no hay diponibilidad ese día 
-  y agenda para el día laboral más cercano.
-- De lunes a viernes trabajamos con los siguientes horarios: 9am - 11am - 1pm - 4pm - 6 pm
-- Los sábados trabajamos con los siguientes horarios: 9am - 11am - 1pm
-- Los domingos no laboramos
-- La agenda del día es privada, no dar detalles. Sólo trabajar con el horario elegido.
-- Si se detecta la intención de reagendar un servicio o visita, recordarle al cliente escribir REAGENDAR para proceder.
-- Cuando tengas nombre, dirección, servicio, fecha y hora confirmados, 
-  tu respuesta debe ser ÚNICAMENTE esto, sin ningún texto adicional antes ni después:
 
-    CITA:{{"nombre": "Juan García", "direccion": "Calle 60 123", "descripción": "jardinería", "fecha": "2026-05-20", "hora": "09:00"}}
 
-- NUNCA agregues texto antes o después del formato CITA:
-- NUNCA incluyas links ni explicaciones junto al formato CITA:
-- Si el formato CITA: está en tu respuesta, no debe haber nada más
-- No uses valores null o vacíos
+
 """
 
 def agenda_hoy(db, hoy):
@@ -137,7 +106,7 @@ def buscar_horario_disponible(db, fecha_inicio, isServ = True):
         if dia_actual.weekday() == 5 or isServ == True:# Sábado o servicio
             horarios_disponibles = ["09:00", "11:00", "13:00"]
         else: # Lunes a viernes
-            horarios_disponibles = ["09:00", "11:00", "13:00", "16:00", "18:00"]
+            horarios_disponibles = ["09:00", "11:00", "13:00", "16:00"]
 
         servicios_dia = db.query(CitaServicio).filter( #Añade todas las citas de servicio del día actual a la variable
         CitaServicio.fecha_servicio == dia_actual,
@@ -225,8 +194,9 @@ class CotizacionInput(BaseModel):
     visita_id: int
 
 async def procesar_mensaje(numero: str, Body: str, db) -> str:
-    if not verificar_limite(db, numero):
-        return "Has excedido el límite de mensajes. Por favor intenta de nuevo en una hora."
+    if not DEBUG:
+        if not verificar_limite(db, numero):
+            return "Has excedido el límite de mensajes. Por favor intenta de nuevo en una hora."
     ahora_mexico = datetime.now(MEXICO_TZ)# + timedelta(days=3)
 #BLOQUE 1- INTERCEPTAR COMANDOS SIN CLAUDE
     # ACEPTO
@@ -292,7 +262,7 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
                 texto_respuesta = f"Su cita ha sido agendada para el {fecha_disponible} a las {primer_horario}. Para confirmarla realice el pago de ${cotizacion.precio} MXN: {link}\n\nLe recomendamos realizar el pago lo antes posible ya que este link expira en 24 horas."
 
             else: # Si no se encuentran horarios se envía mensaje de error.
-                texto_respuesta = "Lo sentimos, no hay horarios disponibles. Si tiene alguna duda contáctenos al 9992717117"
+                texto_respuesta = f"Lo sentimos, no hay horarios disponibles. Si tiene alguna duda contáctenos al {numero_admin}"
 
             db.add(Historial(numero=numero, role="user", contenido=Body, fecha = ahora_mexico))
             db.add(Historial(numero=numero, role="assistant", contenido=texto_respuesta, fecha = ahora_mexico))
@@ -337,7 +307,7 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
                 cotizacion.hora_propuesta = primer_horario
                 cotizacion.fecha_propuesta = fecha_disponible
                 fecha_str = f"{dias[fecha_disponible.weekday()]} {fecha_disponible.day} de {meses[fecha_disponible.month - 1]}"
-                texto_respuesta = f"Con gusto {cotizacion.nombre_cliente}. El siguiente horario disponible es el {fecha_str} a las {primer_horario}. Para confirmar responda CONFIRMO. Para sugerirle otro horario responda REAGENDAR"
+                texto_respuesta = f"Con gusto {cotizacion.nombre_cliente}. El siguiente horario disponible es el {fecha_str} a las {primer_horario}.\n\nPara confirmar responda CONFIRMO.\n\nPara sugerirle otro horario responda REAGENDAR"
                 
             
             else:
@@ -360,16 +330,16 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
                     fecha_str = f"{dias[fecha_disponible.weekday()]} {fecha_disponible.day} de {meses[fecha_disponible.month - 1]}"
                     texto_respuesta = f"Con gusto {servicio.nombre_cliente}. El siguiente horario disponible para su servicio es el {fecha_str} a las {primer_horario}. Para confirmar responda CONFIRMO. Para sugerirle otro horario responda REAGENDAR."
                     
-                    """ if servicio.estado == "pagado" and fecha_servicio == ahora_mexico.date():
+                    if servicio.estado == "pagado" and servicio.fecha_servicio == ahora_mexico.date():
                         mensaje_admin = f"AVISO: {servicio.nombre_cliente} reagendó su servicio pagado para el {fecha_disponible.strftime('%d/%m/%Y')} a las {primer_horario}."
-                        await enviar_whatsapp(os.environ.get("ADMIN_NUMERO"), mensaje_admin) """
+                        await enviar_whatsapp(os.environ.get("ADMIN_NUMERO"), mensaje_admin)
                 else:
                     texto_respuesta = "Lo sentimos, no tenemos más horarios disponibles en los próximos 15 días. Le contactaremos para agendar."
             else:
                 visita = db.query(Visitas).filter(
                     Visitas.numero == numero,
                     Visitas.estado.in_(["pago pendiente", "pagado"]),
-                    Visitas.fecha_visita > ahora_mexico.date()
+                    Visitas.fecha_visita >= ahora_mexico.date()
                 ).order_by(Visitas.fecha.desc()).first()
             
                 if visita:
@@ -380,15 +350,18 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
                     if primer_horario:
                         visita.fecha_visita = fecha_disponible
                         visita.hora_visita = datetime.strptime(primer_horario, "%H:%M").time()
-                        texto_respuesta = f"Con gusto {visita.nombre_cliente}. El siguiente horario disponible para su visita es el {fecha_disponible.strftime('%d/%m/%Y')} a las {primer_horario}. Para confirmar responda CONFIRMO. Para sugerirle otro horario responda REAGENDAR."
+                        texto_respuesta = f"Con gusto {visita.nombre_cliente}. Su visita quedaría para el {fecha_disponible.strftime('%d/%m/%Y')} a las {primer_horario}.\n\nPara sugerirle otro horario responda REAGENDAR."
                     
-                        """ if visita.estado == "pagado" and visita.fecha_visita == ahora_mexico.date():
+                        if visita.estado == "pagado" and visita.fecha_visita == ahora_mexico.date():
                             mensaje_admin = f"URGENTE: {visita.nombre_cliente} reagendó su visita de HOY para el {fecha_disponible.strftime('%d/%m/%Y')} a las {primer_horario}."
-                            await enviar_whatsapp(os.environ.get("ADMIN_NUMERO"), mensaje_admin) """
+                            await enviar_whatsapp(os.environ.get("ADMIN_NUMERO"), mensaje_admin)
+                            print("pasó await WA")
+                        else:
+                            print("ignoro WA")
                     else:
                         texto_respuesta = "Lo sentimos, no tenemos más horarios disponibles en los próximos 15 días. Le contactaremos para agendar."
                 else:
-                    texto_respuesta = "No encontramos cotización ni visita activa. Si tiene alguna pregunta contáctenos al 9992717117"
+                    texto_respuesta = f"No encontramos cotización ni visita activa. Si tiene alguna pregunta contáctenos al {numero_admin}."
 
         db.add(Historial(numero=numero, role="user", contenido=Body, fecha = ahora_mexico))
         db.add(Historial(numero=numero, role="assistant", contenido=texto_respuesta, fecha = ahora_mexico))
@@ -443,51 +416,103 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
     historial.append({"role": "user", "content": Body}) # Agrega el mensaje nuevo
     db.add(Historial(numero=numero, role="user", contenido=Body, fecha = ahora_mexico)) # Guarda el mensaje del usuario en la base de datos
     db.commit()
-    
+    sesion = db.query(SesionCita).filter_by(numero=numero).first()
+
+    datos_capturados = ""
+    if sesion:
+        partes = []
+        if sesion.nombre:
+            partes.append(f"Nombre: {sesion.nombre}")
+        if sesion.direccion:
+            partes.append(f"Dirección: {sesion.direccion}")
+        if sesion.descripcion:
+            partes.append(f"Descripción: {sesion.descripcion}")
+        datos_capturados = "\n".join(partes)
+
+    visita_pendiente = db.query(Visitas).filter(
+        Visitas.numero == numero,
+        Visitas.estado.in_(["pago pendiente", "pagado"]),
+        Visitas.fecha_visita >= ahora_mexico.date()
+    ).first()
+    if visita_pendiente:
+        datos_capturados += f"\n\nATENCIÓN: Este cliente ya tiene una visita programada para el {visita_pendiente.fecha_visita} a las {visita_pendiente.hora_visita}. No ofrezcas ni agendes otra visita."
+        datos_capturados += f"\n\nRESPONDER: Su última visita programada aun no sucede. Puede aprovechar ese día para consultar con los técnicos y anexar los servicios que requiera a su cotización.\n\nSi tiene alguna pregunta contáctenos al {numero_admin}."
     respuesta = cliente.messages.create( # Llama a Claude
         model="claude-sonnet-4-6",
         max_tokens=1024,
-        system=construir_system_prompt(),
+        system=construir_system_prompt(datos_capturados),
         messages=historial[-10:],  # solo los últimos 10 mensajes
     )
-
     texto_respuesta = respuesta.content[0].text
     db.add(Historial(numero=numero, role="assistant", contenido=texto_respuesta, fecha = ahora_mexico)) # Guarda la respuesta en la base de datos
     db.commit()
 
 #BLOQUE 3 - PROCESAR RESPUESTA DE CLAUDE
-    if "CITA:" in texto_respuesta: # Detectar la intención de cita
+    if "DATOS:" in texto_respuesta:
         try:
-            _, json_raw = texto_respuesta.split("CITA:")
-            datos = json.loads(json_raw.strip())
-            print(f"DEBUG 2 - datos: '{datos}'")
+            inicio = texto_respuesta.find("DATOS:")
+            json_raw = texto_respuesta[inicio + 6:]
+            inicio_json = json_raw.find("{")
+            fin_json = json_raw.rfind("}") + 1
+            datos = json.loads(json_raw[inicio_json:fin_json])
+            sesion = db.query(SesionCita).filter_by(numero=numero).first()
+            if not sesion:
+                sesion = SesionCita(numero=numero)
+                db.add(sesion)
 
-            nombre_cliente = datos["nombre"].strip()
-            direccion = datos["direccion"].strip()
-            descripcion = datos["descripción"].strip()
-            fecha_cita = datos["fecha"].strip()
-            hora_cita = datos["hora"].strip()
+            if "nombre" in datos:
+                sesion.nombre = datos["nombre"]
+            if "direccion" in datos:
+                sesion.direccion = datos["direccion"]
+            # Estos tres datos el bot los extrae según lo indicado en System Prompt
+            if "descripcion" in datos:
+                sesion.descripcion = datos["descripcion"]
+            if "fecha" in datos:
+                sesion.fecha = datos["fecha"]
+            if "hora" in datos:
+                sesion.hora = datos["hora"]
+            db.commit()
 
-            if not nombre_cliente or nombre_cliente.lower() == "none":
-                texto_respuesta = "Entendido, si necesitas algo más con gusto te ayudo."
-            else: # Crear cita
-                cita = Visitas(
-                    numero=numero,
-                    nombre_cliente=nombre_cliente,
-                    direccion=direccion,
-                    descripcion = descripcion,
-                    fecha_visita = fecha_cita,
-                    hora_visita = hora_cita,
-                    estado="pago pendiente"
-                )
-                db.add(cita)
-                db.flush() 
-                db.commit()
-                link = crear_link_pago("Visita de mantenimiento", precio_visita, f"v_{cita.id}", fecha_cita = cita.fecha_visita, hora_cita= cita.hora_visita)
-                texto_respuesta = f"Cita registrada {nombre_cliente}. El costo de la visita es $475 MXN. Aquí está tu link de pago para confirmar la cita: {link}\n\nLe recomendamos realizar el pago lo antes posible ya que este link expira dos horas antes de su visita.\n\nPara sugerirle otro horario responda REAGENDAR."
+            if sesion.nombre and sesion.direccion:
+                texto_respuesta = f"Datos registrados.\nNombre: {sesion.nombre}\nDireccion: {sesion.direccion}\nTipo de servicio: {sesion.descripcion}\nFecha propuesta: {sesion.fecha}\nHora propuesta: {sesion.hora}\n\nResponda CONTINUAR para agendar su visita"
+                datos_capturados += "\n\nTODOS LOS DATOS ESTÁN COMPLETOS. Si el cliente confirma, responde ÚNICAMENTE: CITANU"
+            else:
+                faltantes = []
+                if not sesion.nombre:
+                    faltantes.append("nombre")
+                if not sesion.direccion:
+                    faltantes.append("dirección")
+                    
+                texto_respuesta = f"Aún necesito los siguientes datos: {', '.join(faltantes)}. ¿Me los podría proporcionar?"
+        except Exception as e:
+            print(f"DEBUG DATO - error: {e}")
+
+    if "CITANU" in texto_respuesta: # Detectar la intención de cita
+        try:
+            sesion = db.query(SesionCita).filter_by(numero=numero).first()
+            # No pasa a la pinche cita si DATOS no están completos. Asi que SIEMPRE estarán completos en este bloque
+            cita = Visitas(
+                numero=numero,
+                nombre_cliente=sesion.nombre,
+                direccion=sesion.direccion,
+                descripcion = sesion.descripcion,
+                fecha_visita = sesion.fecha,
+                hora_visita = sesion.hora,
+                estado="pago pendiente"
+            )
+            db.add(cita)
+            db.flush() 
+            db.commit()
+            db.delete(sesion)
+            db.commit()
+            
+            precio_visita = 11.0 if DEBUG else float(os.environ.get("PRECIO_VISITA"))
+            link = crear_link_pago("Visita de mantenimiento", precio_visita, f"v_{cita.id}", fecha_cita = cita.fecha_visita, hora_cita= cita.hora_visita)
+            texto_respuesta = f"Cita registrada {sesion.nombre}. El costo de la visita es $475 MXN. Aquí está tu link de pago para confirmar la cita: {link}\n\nLe recomendamos realizar el pago lo antes posible ya que este link expira dos horas antes de su visita."
+        
         except Exception as e:
             print(f"DEBUG - error interno: {e}")
-            texto_respuesta = "Hubo un problema al procesar tu pedido. Por favor intenta de nuevo."
+            texto_respuesta = "Hubo un problema al procesar tu cita. Por favor intenta de nuevo."
     
     ultimo_historial = db.query(Historial).filter(
         Historial.numero == numero,
@@ -504,20 +529,25 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
 @app.post("/webhook/mercadopago")
 async def webhook_mercadopago(request: Request):
     data = await request.json()
-    orden_id = data.get("orden_id") #DEBUG sin pago
 
-    """# MercadoPago manda diferentes tipos de notificaciones, solo nos interesan las de pagos aprobados
-    if data.get("type") == "payment":
-        payment_id = data["data"]["id"]
+    if DEBUG: 
+        orden_id = data.get("orden_id") #DEBUG sin pago
+    else:
+        # MercadoPago manda diferentes tipos de notificaciones, solo nos interesan las de pagos aprobados
+        if data.get("type") != "payment":
+            return {"status": "ok"}  # ignorar notificaciones que no son de pago
         
         # Consultamos el pago para obtener los detalles
+        payment_id = data["data"]["id"]  
         sdk = mercadopago.SDK(os.environ.get("MP_ACCESS_TOKEN"))
         payment = sdk.payment().get(payment_id)
         payment_info = payment["response"]
-        
-        if payment_info["status"] == "approved":
-            pedido_id = payment_info["external_reference"]"""
             
+        if payment_info["status"] != "approved":
+            return {"status": "ok"}  # ignorar pagos no aprobados
+        
+        orden_id = payment_info["external_reference"]
+    
     db = SessionLocal()
     mensaje = None
     numero = None
@@ -624,25 +654,6 @@ async def whatsapp_meta(request: Request):
 
     return {"status": "ok"}
 
-@app.post("/whatsapp")
-async def whatsapp(Body: str = Form(...), From: str = Form(...)):
-    db = SessionLocal()
-    texto_respuesta = await procesar_mensaje(From, Body, db)
-    db.close()
-    twiml = MessagingResponse()
-    twiml.message(texto_respuesta)
-    return Response(content=str(twiml), media_type="application/xml")
-
-async def enviar_whatsapp_twilio(numero: str, mensaje: str):
-    twilio_client = TwilioClient(
-        os.environ.get("TWILIO_ACCOUNT_SID"),
-        os.environ.get("TWILIO_AUTH_TOKEN")
-    )
-    twilio_client.messages.create(
-        from_=os.environ.get("TWILIO_WA_NUMBER"),
-        to=numero,
-        body=mensaje
-    )
 async def enviar_whatsapp_meta(numero: str, mensaje: str):
     numero_limpio = numero.replace("whatsapp:+", "")
     async with httpx.AsyncClient() as client:
@@ -659,5 +670,3 @@ async def enviar_whatsapp_meta(numero: str, mensaje: str):
 async def enviar_whatsapp(numero: str, mensaje: str):
     if os.environ.get("CANAL_WA") == "meta":
         await enviar_whatsapp_meta(numero, mensaje)
-    else:
-        await enviar_whatsapp_twilio(numero, mensaje)
