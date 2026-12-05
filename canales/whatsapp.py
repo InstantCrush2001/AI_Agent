@@ -6,7 +6,7 @@ import httpx
 
 router = APIRouter()
 
-@router.get("/whatsapp") # HTTP GET para verificación
+@router.get("/whatsapp/meta") # HTTP GET para verificación
 async def verificar_meta(request: Request):
     mode = request.query_params.get("hub.mode")
     token = request.query_params.get("hub.verify_token")
@@ -17,7 +17,7 @@ async def verificar_meta(request: Request):
     
     return Response(status_code=403)
 
-@router.post("/whatsapp") # HTTP POST para mensajes
+@router.post("/whatsapp/meta") # HTTP POST para mensajes
 async def whatsapp_meta(request: Request):
     data = await request.json() # Lee el cuerpo de la petición de Meta y lo convierte a diccionario Python
 
