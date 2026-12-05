@@ -1,5 +1,5 @@
-from config import MEXICO_TZ, DEBUG, ADMIN_NUMERO, NUMERO_ADMIN_CORTO, PRECIO_VISITA, DIAS, MESES
-from database import Historial, Visitas, Cotizacion, CitaServicio, SesionCita
+from config import MEXICO_TZ, DEBUG, ADMIN_NUMERO, NUMERO_ADMIN_CORTO, DIAS, MESES
+from database import Historial, Visitas, Cotizacion, CitaServicio
 from agenda import  buscar_horario_disponible
 from pagos.pagosMP import crear_link_pago
 from rate_limit import verificar_limite
@@ -12,7 +12,7 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
         if not verificar_limite(db, numero):
             return "Has excedido el límite de mensajes. Por favor intenta de nuevo en una hora."
     ahora_mexico = datetime.now(MEXICO_TZ)# + timedelta(days=3)
-    
+
 #BLOQUE 1- INTERCEPTAR COMANDOS SIN CLAUDE
     # ACEPTO
     if Body.strip().upper() == "ACEPTO":
