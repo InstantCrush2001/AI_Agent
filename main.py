@@ -1,12 +1,15 @@
 from fastapi import FastAPI
 from pydantic import BaseModel
-from database import SessionLocal, Historial, Visitas, Cotizacion, CitaServicio, SesionCita, crear_tablas
+from database import SessionLocal, Cotizacion, crear_tablas
 from canales.envio import enviar_whatsapp
-from datetime import datetime, timedelta
-
+from canales.whatsapp import router as whatsapp_router
+from pagos.webhook import router as pagos_router
 
 app = FastAPI()
 crear_tablas()  # crea las tablas al arrancar el servidor
+
+app.include_router(whatsapp_router)
+app.include_router(pagos_router)
 
 class CotizacionInput(BaseModel):
     numero: str          #FORMATO --> whatsapp:+521234567890

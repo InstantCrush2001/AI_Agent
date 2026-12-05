@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request
 from database import SessionLocal,Visitas,CitaServicio
 from canales.envio import enviar_whatsapp
 
-router = APIRouter
+router = APIRouter()
 
 @router.post("/webhook/mercadopago")
 async def webhook_mercadopago(request: Request):
