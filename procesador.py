@@ -4,18 +4,15 @@ from agenda import  buscar_horario_disponible
 from pagos.pagosMP import crear_link_pago
 from rate_limit import verificar_limite
 from canales.envio import enviar_whatsapp
-from agente.prompt import construir_system_prompt
 from datetime import datetime, timedelta
-from anthropic import Anthropic
-import json
-
-cliente = Anthropic()
+from agente.motor import correr_agente
 
 async def procesar_mensaje(numero: str, Body: str, db) -> str:
     if not DEBUG:
         if not verificar_limite(db, numero):
             return "Has excedido el límite de mensajes. Por favor intenta de nuevo en una hora."
     ahora_mexico = datetime.now(MEXICO_TZ)# + timedelta(days=3)
+    
 #BLOQUE 1- INTERCEPTAR COMANDOS SIN CLAUDE
     # ACEPTO
     if Body.strip().upper() == "ACEPTO":
@@ -225,121 +222,4 @@ async def procesar_mensaje(numero: str, Body: str, db) -> str:
         db.commit()
         return texto_respuesta
 
-#BLOQUE 2 - LLAMAR A CLAUDE
-    mensajes_db = db.query(Historial).filter( # Recupera el historial de este usuario desde la base de datos
-    Historial.numero == numero
-    ).order_by(Historial.fecha).all()
-    
-    historial = [{"role": m.role, "content": m.contenido} for m in mensajes_db] # Convierte a formato que entiende Claude
-    historial.append({"role": "user", "content": Body}) # Agrega el mensaje nuevo
-    db.add(Historial(numero=numero, role="user", contenido=Body, fecha = ahora_mexico)) # Guarda el mensaje del usuario en la base de datos
-    db.commit()
-    sesion = db.query(SesionCita).filter_by(numero=numero).first()
-
-    datos_capturados = ""
-    if sesion:
-        partes = []
-        if sesion.nombre:
-            partes.append(f"Nombre: {sesion.nombre}")
-        if sesion.direccion:
-            partes.append(f"Dirección: {sesion.direccion}")
-        if sesion.descripcion:
-            partes.append(f"Descripción: {sesion.descripcion}")
-        datos_capturados = "\n".join(partes)
-
-    visita_pendiente = db.query(Visitas).filter(
-        Visitas.numero == numero,
-        Visitas.estado.in_(["pago pendiente", "pagado"]),
-        Visitas.fecha_visita >= ahora_mexico.date()
-    ).first()
-    if visita_pendiente:
-        datos_capturados += f"\n\nATENCIÓN: Este cliente ya tiene una visita programada para el {visita_pendiente.fecha_visita} a las {visita_pendiente.hora_visita}. No ofrezcas ni agendes otra visita."
-        datos_capturados += f"\n\nRESPONDER: Su última visita programada aun no sucede. Puede aprovechar ese día para consultar con los técnicos y anexar los servicios que requiera a su cotización.\n\nSi tiene alguna pregunta contáctenos al {NUMERO_ADMIN_CORTO}."
-    respuesta = cliente.messages.create( # Llama a Claude
-        model="claude-sonnet-4-6",
-        max_tokens=1024,
-        system=construir_system_prompt(datos_capturados),
-        messages=historial[-10:],  # solo los últimos 10 mensajes
-    )
-    texto_respuesta = respuesta.content[0].text
-    db.add(Historial(numero=numero, role="assistant", contenido=texto_respuesta, fecha = ahora_mexico)) # Guarda la respuesta en la base de datos
-    db.commit()
-
-#BLOQUE 3 - PROCESAR RESPUESTA DE CLAUDE
-    if "DATOS:" in texto_respuesta:
-        try:
-            inicio = texto_respuesta.find("DATOS:")
-            json_raw = texto_respuesta[inicio + 6:]
-            inicio_json = json_raw.find("{")
-            fin_json = json_raw.rfind("}") + 1
-            datos = json.loads(json_raw[inicio_json:fin_json])
-            sesion = db.query(SesionCita).filter_by(numero=numero).first()
-            if not sesion:
-                sesion = SesionCita(numero=numero)
-                db.add(sesion)
-
-            if "nombre" in datos:
-                sesion.nombre = datos["nombre"]
-            if "direccion" in datos:
-                sesion.direccion = datos["direccion"]
-            # Estos tres datos el bot los extrae según lo indicado en System Prompt
-            if "descripcion" in datos:
-                sesion.descripcion = datos["descripcion"]
-            if "fecha" in datos:
-                sesion.fecha = datos["fecha"]
-            if "hora" in datos:
-                sesion.hora = datos["hora"]
-            db.commit()
-
-            if sesion.nombre and sesion.direccion:
-                texto_respuesta = f"Datos registrados.\nNombre: {sesion.nombre}\nDireccion: {sesion.direccion}\nTipo de servicio: {sesion.descripcion}\nFecha propuesta: {sesion.fecha}\nHora propuesta: {sesion.hora}\n\nResponda CONTINUAR para agendar su visita"
-                datos_capturados += "\n\nTODOS LOS DATOS ESTÁN COMPLETOS. Si el cliente confirma, responde ÚNICAMENTE: CITANU"
-            else:
-                faltantes = []
-                if not sesion.nombre:
-                    faltantes.append("nombre")
-                if not sesion.direccion:
-                    faltantes.append("dirección")
-                    
-                texto_respuesta = f"Aún necesito los siguientes datos: {', '.join(faltantes)}. ¿Me los podría proporcionar?"
-        except Exception as e:
-            print(f"DEBUG DATO - error: {e}")
-
-    if "CITANU" in texto_respuesta: # Detectar la intención de cita
-        try:
-            sesion = db.query(SesionCita).filter_by(numero=numero).first()
-            # No pasa a la pinche cita si DATOS no están completos. Asi que SIEMPRE estarán completos en este bloque
-            cita = Visitas(
-                numero=numero,
-                nombre_cliente=sesion.nombre,
-                direccion=sesion.direccion,
-                descripcion = sesion.descripcion,
-                fecha_visita = sesion.fecha,
-                hora_visita = sesion.hora,
-                estado="pago pendiente"
-            )
-            db.add(cita)
-            db.flush() 
-            db.commit()
-            db.delete(sesion)
-            db.commit()
-            
-            precio_visita = 11.0 if DEBUG else float(PRECIO_VISITA)
-            link = crear_link_pago("Visita de mantenimiento", precio_visita, f"v_{cita.id}", fecha_cita = cita.fecha_visita, hora_cita= cita.hora_visita)
-            texto_respuesta = f"Cita registrada {sesion.nombre}. El costo de la visita es $475 MXN. Aquí está tu link de pago para confirmar la cita: {link}\n\nLe recomendamos realizar el pago lo antes posible ya que este link expira dos horas antes de su visita."
-        
-        except Exception as e:
-            print(f"DEBUG - error interno: {e}")
-            texto_respuesta = "Hubo un problema al procesar tu cita. Por favor intenta de nuevo."
-    
-    ultimo_historial = db.query(Historial).filter(
-        Historial.numero == numero,
-        Historial.role == "assistant"
-    ).order_by(Historial.fecha.desc()).first()
-
-    if ultimo_historial:
-        ultimo_historial.contenido = texto_respuesta
-        ultimo_historial.fecha = ahora_mexico
-        db.commit()
-
-    return texto_respuesta
+    return correr_agente(numero, Body, db)
